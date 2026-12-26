@@ -1,0 +1,42 @@
+name: Certificate picker IPA
+on:
+  push:
+    branches:
+      - ci/certificate-picker-ipa
+permissions:
+  contents: read
+concurrency:
+  group: certificate-picker-ipa
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - name: Select stable Xcode
+        run: bash .github/select_xcode.sh
+      - name: Build unsigned iOS application
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild build -project Swipterm.xcodeproj -scheme Swipterm-Sideload -configuration Debug \
+            -destination 'generic/platform=iOS' -skipMacroValidation \
+            -derivedDataPath build/DerivedData ARCHS=arm64 CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO
+      - name: Package and verify unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=build/DerivedData/Build/Products/Debug-iphoneos/Swipterm.app
+          test -d "$APP"
+          test -f "$APP/Swipterm"
+          file "$APP/Swipterm"
+          mkdir -p build/ipa/Payload
+          ditto "$APP" build/ipa/Payload/Swipterm.app
+          (cd build/ipa && ditto -c -k --keepParent Payload ../Swipterm-certificate-fix-unsigned.ipa)
+          unzip -t build/Swipterm-certificate-fix-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Swipterm-certificate-fix-unsigned
+          path: build/Swipterm-certificate-fix-unsigned.ipa
+          retention-days: 3
+          if-no-files-found: error
