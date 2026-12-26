@@ -1,0 +1,33 @@
+workflows:
+  certificate-picker-ipa:
+    name: Certificate picker unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build unsigned iOS application
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild build \
+            -project Swipterm.xcodeproj \
+            -scheme Swipterm-Sideload \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -skipMacroValidation \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO
+      - name: Package and verify unsigned IPA
+        script: |
+          set -euo pipefail
+          APP=build/DerivedData/Build/Products/Debug-iphoneos/Swipterm.app
+          test -d "$APP"
+          test -f "$APP/Swipterm"
+          file "$APP/Swipterm"
+          mkdir -p build/ipa/Payload
+          ditto "$APP" build/ipa/Payload/Swipterm.app
+          (cd build/ipa && ditto -c -k --keepParent Payload ../Swipterm-certificate-fix-unsigned.ipa)
+          unzip -t build/Swipterm-certificate-fix-unsigned.ipa
+    artifacts:
+      - build/Swipterm-certificate-fix-unsigned.ipa
