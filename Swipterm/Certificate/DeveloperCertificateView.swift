@@ -34,10 +34,12 @@
 
         @State private var isPresentingFileImporter = false
         @State private var isPresentingMacImporter = false
-        @State private var isPresentingPassword = false
         @State private var isConfirmingDelete = false
-        @State private var pendingFile = Data()
-        @State private var pendingSelection: Result<Data, any Error>?
+        @State private var pendingFile: Data?
+        @State private var certificatePassword = ""
+        @State private var fileImportError: String?
+        @State private var fileImportMessage: String?
+        @State private var receivedPickerResult = false
         @State private var alert: AlertState?
 
         var body: some View {
@@ -52,10 +54,36 @@
                             }
                         }
                     }
+                    if pendingFile != nil {
+                        Section("Finish Certificate Import") {
+                            Text("Certificate selected. Enter its password, then tap Import Certificate.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            SecureField("Password (if required)", text: $certificatePassword)
+                                .textContentType(.password)
+                                .submitLabel(.done)
+                                .onSubmit(importSelectedCertificate)
+                            Button("Import Certificate", action: importSelectedCertificate)
+                            Button("Cancel", role: .cancel) {
+                                clearFileSelection()
+                            }
+                        }
+                    }
+                    if let fileImportError {
+                        Section {
+                            Text(fileImportError)
+                                .foregroundStyle(.red)
+                        }
+                    } else if let fileImportMessage {
+                        Section {
+                            Text(fileImportMessage)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Section("Actions") {
                         Button("Import from File") {
-                            pendingFile = Data()
-                            pendingSelection = nil
+                            clearFileSelection()
+                            receivedPickerResult = false
                             isPresentingFileImporter = true
                         }
                         Button("Import from Mac") {
@@ -87,32 +115,57 @@
                 }
                 .navigationTitle("Developer Certificate")
                 .navigationBarTitleDisplayMode(.inline)
-                .sheet(isPresented: $isPresentingFileImporter, onDismiss: finishFileSelection) {
+                .sheet(isPresented: $isPresentingFileImporter, onDismiss: {
+                    if !receivedPickerResult {
+                        fileImportMessage = String(localized: "No certificate was received. Choose the file again.")
+                    }
+                }) {
                     CertificateDocumentPicker { selection in
-                        pendingSelection = selection
+                        // Store the outcome immediately; do not depend on modal dismissal ordering.
+                        handleFileSelection(selection)
                         isPresentingFileImporter = false
                     }
                 }
                 .sheet(isPresented: $isPresentingMacImporter) {
                     MacCertificateImportView()
                 }
-                .valueAlert(String(localized: "Password"), isPresented: $isPresentingPassword) { password in
-                    defer { pendingFile = Data() }
-                    store.importCertificate(pendingFile, password: password)
-                }
                 .alert($alert)
             }
         }
 
-        private func finishFileSelection() {
-            guard let selection = pendingSelection else { return }
-            pendingSelection = nil
+        private func clearFileSelection() {
+            pendingFile = nil
+            certificatePassword = ""
+            fileImportError = nil
+            fileImportMessage = nil
+        }
+
+        private func handleFileSelection(_ selection: Result<Data, any Error>?) {
+            receivedPickerResult = true
+            clearFileSelection()
+            guard let selection else {
+                fileImportMessage = String(localized: "No certificate selected.")
+                return
+            }
             switch selection {
             case let .success(data):
                 pendingFile = data
-                isPresentingPassword = true
             case let .failure(error):
-                store.importFailure = error.localizedDescription
+                fileImportError = error.localizedDescription
+            }
+        }
+
+        private func importSelectedCertificate() {
+            guard let pendingFile else { return }
+            defer { certificatePassword = "" }
+            do {
+                // Same validation and persistence used by importCertificate.
+                try store.saveImportedCertificate(pendingFile, password: certificatePassword)
+                clearFileSelection()
+                fileImportMessage = String(localized: "Certificate imported.")
+            } catch {
+                // Keep the selection so the user can correct a mistyped password.
+                fileImportError = error.localizedDescription
             }
         }
     }
