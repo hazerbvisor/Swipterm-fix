@@ -2,6 +2,7 @@
     import Perception
     import SwiftUI
     import UniformTypeIdentifiers
+    import UIKit
 
     struct DeveloperCertificateRow: View {
         @Environment(DeveloperCertificateStore.self) private var store
@@ -36,6 +37,7 @@
         @State private var isPresentingPassword = false
         @State private var isConfirmingDelete = false
         @State private var pendingFile = Data()
+        @State private var pendingSelection: Result<Data, any Error>?
         @State private var alert: AlertState?
 
         var body: some View {
@@ -52,6 +54,8 @@
                     }
                     Section("Actions") {
                         Button("Import from File") {
+                            pendingFile = Data()
+                            pendingSelection = nil
                             isPresentingFileImporter = true
                         }
                         Button("Import from Mac") {
@@ -83,22 +87,87 @@
                 }
                 .navigationTitle("Developer Certificate")
                 .navigationBarTitleDisplayMode(.inline)
-                .fileImporter(isPresented: $isPresentingFileImporter, allowedContentTypes: [.pkcs12]) { result in
-                    do {
-                        let url = try result.get()
-                        pendingFile = try url.withSecurityScopedAccess { try Data(contentsOf: url) }
-                        isPresentingPassword = true
-                    } catch {
-                        store.importFailure = error.localizedDescription
+                .sheet(isPresented: $isPresentingFileImporter, onDismiss: finishFileSelection) {
+                    CertificateDocumentPicker { selection in
+                        pendingSelection = selection
+                        isPresentingFileImporter = false
                     }
                 }
                 .sheet(isPresented: $isPresentingMacImporter) {
                     MacCertificateImportView()
                 }
                 .valueAlert(String(localized: "Password"), isPresented: $isPresentingPassword) { password in
+                    defer { pendingFile = Data() }
                     store.importCertificate(pendingFile, password: password)
                 }
                 .alert($alert)
+            }
+        }
+
+        private func finishFileSelection() {
+            guard let selection = pendingSelection else { return }
+            pendingSelection = nil
+            switch selection {
+            case let .success(data):
+                pendingFile = data
+                isPresentingPassword = true
+            case let .failure(error):
+                store.importFailure = error.localizedDescription
+            }
+        }
+    }
+
+    // Use an import (copy) operation rather than opening a credential in place.
+    // SwiftUI owns the presentation; UIKit reports selection and cancellation.
+    private struct CertificateDocumentPicker: UIViewControllerRepresentable {
+        let onResult: (Result<Data, any Error>?) -> Void
+
+        func makeCoordinator() -> Coordinator {
+            Coordinator(onResult: onResult)
+        }
+
+        func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pkcs12], asCopy: true)
+            picker.allowsMultipleSelection = false
+            picker.delegate = context.coordinator
+            return picker
+        }
+
+        func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {
+            context.coordinator.onResult = onResult
+        }
+
+        @MainActor
+        final class Coordinator: NSObject, UIDocumentPickerDelegate {
+            var onResult: (Result<Data, any Error>?) -> Void
+            private var finished = false
+
+            init(onResult: @escaping (Result<Data, any Error>?) -> Void) {
+                self.onResult = onResult
+            }
+
+            func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+                guard !finished else { return }
+                guard let url = urls.first else {
+                    finish(nil)
+                    return
+                }
+                let selection: Result<Data, any Error> = Result {
+                    try url.withSecurityScopedAccess {
+                        try Data(contentsOf: url)
+                    }
+                }
+                finish(selection)
+            }
+
+            func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+                finish(nil)
+            }
+
+            private func finish(_ result: Result<Data, any Error>?) {
+                guard !finished else { return }
+                finished = true
+                onResult(result)
             }
         }
     }
